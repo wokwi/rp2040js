@@ -78,6 +78,7 @@ export enum WaitType {
   txFIFO,
   IRQ,
   Out, // Out instruction
+  In, // In instruction with Autopush
 }
 
 function bitReverse(x: number) {
@@ -442,6 +443,47 @@ export class StateMachine {
     }
   }
 
+  inInstruction(arg: number) {
+    const bitCount = arg & 0x1f;
+    let sourceValue = this.inSourceValue(arg >> 5);
+    let shiftReg = this.inputShiftReg;
+    let shiftCount = this.inputShiftCount;
+
+    if (bitCount == 0) {
+      shiftReg = sourceValue;
+      shiftCount = 32;
+    } else {
+      sourceValue &= (1 << bitCount) - 1;
+      if (this.shiftCtrl & SHIFTCTRL_IN_SHIFTDIR) {
+        shiftReg >>>= bitCount;
+        shiftReg |= sourceValue << (32 - bitCount);
+      } else {
+        shiftReg <<= bitCount;
+        shiftReg |= sourceValue;
+      }
+      shiftCount = Math.min(shiftCount + bitCount, 32);
+    }
+
+    if (this.shiftCtrl & SHIFTCTRL_AUTOPUSH && shiftCount >= this.pushThreshold) {
+      if (this.rxFIFO.full) {
+        // On silicon a stalled IN leaves the ISR untouched and runs again once the
+        // FIFO has room, so the pushed word holds the source value from that cycle.
+        this.pio.rxStall |= FDEBUG_RXSTALL << this.index;
+        this.pio.fdebug |= this.pio.rxStall;
+        this.wait(WaitType.In, false, arg);
+        return;
+      }
+      this.rxFIFO.push(shiftReg);
+      this.updateDMARx();
+      this.pio.checkInterrupts();
+      shiftReg = 0;
+      shiftCount = 0;
+    }
+
+    this.inputShiftReg = shiftReg;
+    this.inputShiftCount = shiftCount;
+  }
+
   executeInstruction(opcode: number) {
     const arg = opcode & 0xff;
     switch (opcode >>> 13) {
@@ -478,44 +520,9 @@ export class StateMachine {
       }
 
       /* IN */
-      case 0b010: {
-        const bitCount = arg & 0x1f;
-        let sourceValue = this.inSourceValue(arg >> 5);
-
-        if (bitCount == 0) {
-          this.inputShiftReg = sourceValue;
-          this.inputShiftCount = 32;
-        } else {
-          sourceValue &= (1 << bitCount) - 1;
-          if (this.shiftCtrl & SHIFTCTRL_IN_SHIFTDIR) {
-            this.inputShiftReg >>>= bitCount;
-            this.inputShiftReg |= sourceValue << (32 - bitCount);
-          } else {
-            this.inputShiftReg <<= bitCount;
-            this.inputShiftReg |= sourceValue;
-          }
-          this.inputShiftCount += bitCount;
-          if (this.inputShiftCount > 32) {
-            this.inputShiftCount = 32;
-          }
-        }
-
-        if (this.shiftCtrl & SHIFTCTRL_AUTOPUSH && this.inputShiftCount >= this.pushThreshold) {
-          if (!this.rxFIFO.full) {
-            this.rxFIFO.push(this.inputShiftReg);
-            this.updateDMARx();
-            this.pio.checkInterrupts();
-          } else {
-            this.pio.rxStall |= FDEBUG_RXSTALL << this.index;
-            this.pio.fdebug |= this.pio.rxStall;
-            this.wait(WaitType.rxFIFO, false, this.inputShiftReg);
-          }
-          this.inputShiftCount = 0;
-          this.inputShiftReg = 0;
-        }
-
+      case 0b010:
+        this.inInstruction(arg);
         break;
-      }
 
       /* OUT */
       case 0b011: {
@@ -897,6 +904,14 @@ export class StateMachine {
           this.waiting = false;
           this.updateDMATx();
           this.pio.checkInterrupts();
+        }
+        break;
+      }
+
+      case WaitType.In: {
+        if (!this.rxFIFO.full) {
+          this.waiting = false;
+          this.inInstruction(this.waitIndex);
         }
         break;
       }

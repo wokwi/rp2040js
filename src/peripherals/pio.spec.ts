@@ -24,6 +24,7 @@ import {
   PIO_OP_INVERT,
   PIO_OP_NONE,
   PIO_SRC_NULL,
+  PIO_SRC_PINS,
   PIO_SRC_STATUS,
   PIO_SRC_X,
   PIO_SRC_Y,
@@ -90,6 +91,11 @@ const EXECCTRL_STATUS_N_SHIFT = 0;
 const FDEBUG_TXSTALL = 1 << 24;
 
 const DBG_PADOUT = 0x5020003c;
+
+const IO_BANK0_GPIO15_CTRL = 0x4001407c;
+const GPIO_CTRL_INOVER_LOW = 2 << 16;
+const GPIO_CTRL_INOVER_HIGH = 3 << 16;
+const IN_BASE_SHIFT = 15;
 
 const SET_COUNT_SHIFT = 26;
 const SET_COUNT_BASE = 5;
@@ -538,6 +544,28 @@ describe('PIO', () => {
     expect(await cpu.readUint16(RXF0)).toEqual(17);
     expect(await cpu.readUint16(RXF0)).toEqual(18);
     expect(await cpu.readUint16(RXF0)).toEqual(19);
+  });
+
+  it('should sample the IN source again when a stalled Autopush IN resumes (issue #165)', async () => {
+    await resetStateMachines();
+    await cpu.writeUint32(SM0_SHIFTCTRL, SHIFTCTRL_AUTOPUSH); // Shift left, threshold 32
+    await cpu.writeUint32(SM0_PINCTRL, 15 << IN_BASE_SHIFT);
+    await cpu.writeUint32(IO_BANK0_GPIO15_CTRL, GPIO_CTRL_INOVER_HIGH);
+
+    for (let i = 0; i < 5; i++) {
+      await cpu.writeUint32(SM0_INSTR, pioIN(PIO_SRC_NULL, 31));
+      await cpu.writeUint32(SM0_INSTR, pioIN(PIO_SRC_PINS, 1)); // The fifth one stalls
+    }
+    expect((await cpu.readUint32(SM0_EXECCTRL)) & EXECCTRL_EXEC_STALLED).toEqual(
+      EXECCTRL_EXEC_STALLED,
+    );
+
+    await cpu.writeUint32(IO_BANK0_GPIO15_CTRL, GPIO_CTRL_INOVER_LOW);
+    expect(await cpu.readUint32(RXF0)).toEqual(1); // Unstalls the machine
+    expect(await cpu.readUint32(RXF0)).toEqual(1);
+    expect(await cpu.readUint32(RXF0)).toEqual(1);
+    expect(await cpu.readUint32(RXF0)).toEqual(1);
+    expect(await cpu.readUint32(RXF0)).toEqual(0);
   });
 
   it('should update TXNFULL flag in INTR according to the level of the TX FIFO (issue #73)', async () => {
