@@ -508,6 +508,7 @@ export class RPDMA extends BasePeripheral implements Peripheral {
 
   /**
    * Returns the number of microseconds for a cycle of the given DMA timer, or 0 if the timer is disabled.
+   * X/Y (dividend/divisor) is the rate of the requests as a fraction of clk_sys, so the time between two is Y/X.
    */
   getTimer(treq: TREQ) {
     let dividend = 0,
@@ -530,14 +531,14 @@ export class RPDMA extends BasePeripheral implements Peripheral {
         divisor = this.timer2 & 0xffff;
         break;
       case TREQ.Timer3:
-        dividend = this.timer3 >>> 36;
+        dividend = this.timer3 >>> 16;
         divisor = this.timer3 & 0xffff;
         break;
     }
-    if (divisor === 0) {
+    if (dividend === 0 || divisor === 0) {
       return 0;
     }
-    return ((dividend / divisor) * 1e6) / this.rp2040.clkSys;
+    return ((divisor / dividend) * 1e6) / this.rp2040.clkSys;
   }
 
   checkInterrupts() {

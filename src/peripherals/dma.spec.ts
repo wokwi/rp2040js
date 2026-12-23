@@ -12,6 +12,7 @@ const CH6_WRITE_ADDR = 0x50000184;
 const CH6_TRANS_COUNT = 0x50000188;
 const CH6_CTRL_TRIG = 0x5000018c;
 const INTR = 0x50000400;
+const TIMER0 = 0x50000420;
 
 // First offset past the 12 per-channel register blocks (12 * 0x40 = 0x300).
 const DMA_BASE = 0x50000000;
@@ -25,6 +26,7 @@ const CHAIN_TO_SHIFT = 11;
 const TREQ_SEL_SHIFT = 15;
 const BUSY = bit(24);
 
+const TREQ_TIMER0 = 0x3b;
 const TREQ_PERMANENT = 0x3f;
 
 describe('DMA', () => {
@@ -109,5 +111,36 @@ describe('DMA', () => {
     // It must not be routed to channel index 12 (0x300 >> 6), which does not exist.
     expect(() => cpu.readUint32(PAST_CHANNELS)).not.toThrow();
     expect(() => cpu.writeUint32(PAST_CHANNELS, 0x1234)).not.toThrow();
+  });
+
+  it.each([0, 1, 2, 3])('should pace transfers at X/Y of clk_sys with timer %i', (timer) => {
+    const clock = new MockClock();
+    const cpu = new RP2040(clock);
+    const cycleMicros = 1e6 / cpu.clkSys;
+
+    // X = 1, Y = 4: one transfer every 4 cycles
+    cpu.writeUint32(TIMER0 + timer * 4, (1 << 16) | 4);
+    cpu.writeUint32(CH6_READ_ADDR, 0x20001000);
+    cpu.writeUint32(CH6_WRITE_ADDR, 0x20002000);
+    cpu.writeUint32(CH6_TRANS_COUNT, 100);
+    cpu.writeUint32(
+      CH6_CTRL_TRIG,
+      EN | ((TREQ_TIMER0 + timer) << TREQ_SEL_SHIFT) | (2 << DATA_SIZE_SHIFT),
+    );
+
+    clock.advance(42 * cycleMicros);
+    expect(100 - cpu.readUint32(CH6_TRANS_COUNT)).toEqual(10);
+  });
+
+  it('should not transfer when the X value of the pacing timer is 0', () => {
+    const clock = new MockClock();
+    const cpu = new RP2040(clock);
+    cpu.writeUint32(TIMER0, 4);
+    cpu.writeUint32(CH6_READ_ADDR, 0x20001000);
+    cpu.writeUint32(CH6_WRITE_ADDR, 0x20002000);
+    cpu.writeUint32(CH6_TRANS_COUNT, 100);
+    cpu.writeUint32(CH6_CTRL_TRIG, EN | (TREQ_TIMER0 << TREQ_SEL_SHIFT) | (2 << DATA_SIZE_SHIFT));
+    clock.advance(1000);
+    expect(cpu.readUint32(CH6_TRANS_COUNT)).toEqual(100);
   });
 });
